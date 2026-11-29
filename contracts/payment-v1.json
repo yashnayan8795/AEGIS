@@ -3,7 +3,7 @@
   "info": {
     "title": "Aegis Payment Simulator API",
     "version": "0.1.0",
-    "description": "Aegis authoritative wire contract. M1.2 operations implemented; M1.3 operations reserved and unregistered. Synthetic local trusted environment, no authentication or real provider."
+    "description": "Aegis authoritative wire contract. Payment query and M1.3-D synthetic charge/full-refund operations implemented. Local trusted environment; no real provider or cross-service orchestration."
   },
   "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
   "servers": [
@@ -19,7 +19,7 @@
     },
     {
       "name": "M1.3",
-      "description": "Reserved future workflow contract; implementation prohibited in M1.2."
+      "description": "Synthetic charge and full-refund operations implemented in M1.3-D."
     }
   ],
   "paths": {
@@ -247,10 +247,10 @@
       },
       "put": {
         "operationId": "createPayment",
-        "summary": "Submit synthetic charge (reserved contract)",
+        "summary": "Submit synthetic charge",
         "description": "Stable paymentId identifies one charge. Same identity/different payload or another charge ID for the purchase returns 409. There is no Inventory HTTP/DB lookup and no payment provider. 404 lookup cannot fence a delayed charge. Unknown outcomes must be reconciled using the same ID. GET is read-only. A matching PUT may resolve supported PENDING once using immutable retained policy inputs; terminal results never re-execute. 201/200 are creation/replay, not a business success verdict. Normal AEGIS_SUCCESS_V1 is deterministic success. Version/scenario/chosen outcome are internal metadata, never request controls. Missing legacy pending policy stays unresolved and requires investigation, never a new choice from current configuration.",
         "x-aegis-milestone": "M1.3",
-        "x-aegis-implementation-status": "not-implemented",
+        "x-aegis-implementation-status": "implemented",
         "tags": [
           "M1.3"
         ],
@@ -567,10 +567,10 @@
     "/api/v1/payments/{paymentId}/refunds/{refundId}": {
       "put": {
         "operationId": "refundPayment",
-        "summary": "Submit full refund (reserved contract)",
+        "summary": "Submit full refund",
         "description": "M1.3 only. PENDING: refund result remains unresolved or retryable processing has not completed; retries use the same refundId. SUCCEEDED: full refund definitively committed. FAILED: definitive terminal no-refund result for this identity, with no delayed execution able to succeed; never use FAILED for timeout, unavailable storage, or a retryable processing exception. Terminal outcomes are immutable. Identical PUT replays return the original resource and do not restart FAILED refunds. FAILED leaves Checkout compensation pending / requiring attention; no new refund identity may be invented to evade uniqueness. Manual remediation policy is deferred to M1.3. One full refund per successful charge; amounts/currency must match. Request validation rejects non-INR currency with 400 INVALID_REQUEST; valid INR but mismatched full amount returns 409 REFUND_AMOUNT_MISMATCH. GET is read-only. A matching PUT may resolve supported PENDING once using immutable retained policy inputs; terminal results never re-execute. 201/200 are creation/replay, not a business success verdict. Normal AEGIS_SUCCESS_V1 is deterministic success. Version/scenario/chosen outcome are internal metadata, never request controls. Missing legacy pending policy stays unresolved and requires investigation, never a new choice from current configuration.",
         "x-aegis-milestone": "M1.3",
-        "x-aegis-implementation-status": "not-implemented",
+        "x-aegis-implementation-status": "implemented",
         "tags": [
           "M1.3"
         ],
@@ -959,10 +959,10 @@
       },
       "get": {
         "operationId": "getRefund",
-        "summary": "Query refund (reserved contract)",
+        "summary": "Query refund",
         "description": "",
         "x-aegis-milestone": "M1.3",
-        "x-aegis-implementation-status": "not-implemented",
+        "x-aegis-implementation-status": "implemented",
         "tags": [
           "M1.3"
         ],

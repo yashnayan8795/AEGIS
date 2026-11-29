@@ -1,6 +1,6 @@
 # Aegis architecture
 
-Status: M1.3-A/B accepted for progression; M1.3-C Inventory lifecycle implemented, verified (311 reactor tests), pending user acceptance. Payment execution, Checkout orchestration and autonomous recovery remain unimplemented and unauthorized. See D-018 in DECISIONS.md for C evidence and limitations.
+Status: M1.3-A/B/C accepted for progression. D Payment synthetic charge/full-refund execution is implemented, verified (396 reactor tests), pending user acceptance. Checkout orchestration and autonomous recovery remain unimplemented. See D-019 in DECISIONS.md.
 
 ## 1. Boundaries and ownership
 
@@ -187,7 +187,7 @@ OpenAPI 3.1.0 JSON documents: [Checkout](../contracts/checkout-v1.json), [Invent
 | Payment | GET `/api/v1/payments/{paymentId}` | PUT `/api/v1/payments/{paymentId}`; PUT/GET refund subresource |
 | Notification | POST `/api/v1/notifications`; GET `/api/v1/notifications/{notificationId}` | Checkout delivery intent/worker, not another receiver endpoint |
 
-At M1.2, M1.3 routes were contract reservations only, with no stub handlers. M1.3-C now implements the four Inventory reservation operations; Checkout/Payment mutations remain unimplemented. Optional advisory endpoints remain deferred. Catalog lookup returns a stock snapshot, never a promise of allocation. All business paths use `/api/v1`; resource IDs are UUIDs; monetary values use checked integer minor-unit arithmetic and INR. OpenAPI descriptions specify relational rules that cannot be fully captured by individual property schemas. Unknown request fields are rejected. RFC 9457-style Problem Details use `application/problem+json`, with Aegis `code` and optional `violations`; HTTP status and body status must agree. Do not leak internals.
+At M1.2, M1.3 routes were contract reservations only, with no stub handlers. M1.3-C now implements the four Inventory reservation operations; Checkout submission/orchestration remains unimplemented; D adds Payment synthetic charge/full-refund operations. Optional advisory endpoints remain deferred. Catalog lookup returns a stock snapshot, never a promise of allocation. All business paths use `/api/v1`; resource IDs are UUIDs; monetary values use checked integer minor-unit arithmetic and INR. OpenAPI descriptions specify relational rules that cannot be fully captured by individual property schemas. Unknown request fields are rejected. RFC 9457-style Problem Details use `application/problem+json`, with Aegis `code` and optional `violations`; HTTP status and body status must agree. Do not leak internals.
 
 ### Notification idempotency: approved M1.2 exception
 
@@ -284,7 +284,7 @@ Flyway is the sole initialization mechanism. Schema migration is always enabled;
 
 ## 14. M1.2-D Payment and Notification implementation
 
-Payment's controller delegates strict UUID validation and lookup to its application service and JDBC repository. Its immutable read model includes all nine contract fields, including an explicit null declineCode for PENDING/SUCCEEDED. DECLINED requires SIMULATED_DECLINE. A missing row is PAYMENT_NOT_FOUND, not a decline; storage failure is a sanitized SERVICE_UNAVAILABLE. There are no charge/refund handlers or other-service lookups.
+Payment's controller delegates strict UUID validation and lookup to its application service and JDBC repository. Its immutable read model includes all nine contract fields, including an explicit null declineCode for PENDING/SUCCEEDED. DECLINED requires SIMULATED_DECLINE. A missing row is PAYMENT_NOT_FOUND, not a decline; storage failure is a sanitized SERVICE_UNAVAILABLE. At M1.2-D there were no charge/refund handlers. M1.3-D adds them; other-service lookups remain absent.
 
 Payment's V1 table has UUID payment identity, unique purchase identity, reservation UUID value (no cross-service FK), positive bigint amount, INR, valid state, decline consistency, and ordered non-null timestamps. The decline CHECK explicitly excludes NULL in DECLINED: PostgreSQL CHECK accepting UNKNOWN must not permit a missing definitive decline reason. The runtime role can only SELECT; isolated test resources supply all sample outcomes. Migration creates no payment data or refunds.
 
@@ -335,4 +335,10 @@ B stores identity, immutable payload/policy, snapshots, unresolved obligations a
 
 C adds the four accepted reservation handlers, immutable admission/outcome arbitration, conserved available/reserved/sold balances and local READ COMMITTED lifecycle transactions. PostgreSQL row locks serialize lifecycle decisions; fresh database time after both reservation and catalog waits governs expiry. GET returns persisted state and never cleans up. Commands lazily materialize expiry, committing reclamation before an expiry conflict is returned. No autonomous expiry scheduler exists; eventual idle-stock reclamation remains conditional on commands until F.
 
-V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. No M1.3-C acceptance is implied.
+V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. C was subsequently accepted for progression by explicit D authorization after successful baseline verification; D acceptance remains pending.
+
+## M1.3-D Payment implementation boundary
+
+D extends the existing Payment foundations with charge PUT, full-refund PUT and refund GET. Normal AEGIS_SUCCESS_V1/NORMAL_SUCCESS admission plus resolution commits in one local READ COMMITTED transaction; retained policy governs supported PENDING replay. Terminal replay performs no resolution/update. Parent-before-refund locking, unique payment/purchase/refund associations and canonical comparisons prevent duplicate logical effects across instances. GET never resolves PENDING. V3 freezes terminal metadata; applied V1/V2 and other-service implementations are unchanged. No default outcomes are seeded.
+
+Only RESERVATION_EXPIRED is accepted; CD-2 remains deferred. Payment trusts the local authorized Checkout caller's inventory evidence and makes no Inventory lookup. Missing/unsupported/inconsistent pending policy produces sanitized500 without replacement or fabricated failure; storage unavailability produces503 with uncertain mutation outcome. See D-019 for exact grants, precedence decisions, tests, limitations and pending D acceptance. No E/F execution is authorized.

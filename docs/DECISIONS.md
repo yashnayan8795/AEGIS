@@ -1,8 +1,8 @@
 # Aegis architecture decisions
 
-Current status (2026-10-25): M1.2 and M1.3-A/B accepted for progression. The user explicitly authorized M1.3-C Inventory lifecycle implementation only. C is implemented and verified (311 reactor tests), pending user acceptance. D-018 is the current implementation record; D and later remain unauthorized.
+Current status (2026-11-29): M1.3-A/B/C accepted for progression. C is integrated through PR #4 merge52493ac and the new baseline passed311 tests. D synthetic charge/full-refund execution is implemented, verified (396 reactor tests), pending user acceptance. D-019 is the current record; E and later remain unauthorized.
 
-**Approved** means accepted baseline, not necessarily implemented capability. **Proposed** means pending user review; **Deferred** means intentionally unresolved. Current authorization permits M1.3-C Inventory reservation lifecycle only. Leave changes uncommitted. Historical restrictions, branch descriptions and verification records below describe their dated checkpoints.
+**Approved** means accepted baseline, not necessarily implemented capability. **Proposed** means pending user review; **Deferred** means intentionally unresolved. Current authorization permits M1.3-D synthetic charge and full-refund execution only. Leave changes uncommitted. Historical restrictions, branch descriptions and verification records below describe their dated checkpoints.
 
 ## D-001 — Research testbed and scope
 
@@ -664,3 +664,168 @@ services/inventory-service/src/test/java/io/aegis/inventory/domain/ReservationLi
 - [ ] Explicit authorization for M1.3-D; M1.3 remains incomplete.
 
 Final documentation/scope checks passed: all local Markdown links and code fences, trailing whitespace and git diff --check; exactly six phases and25 milestone lines; all Inventory V1/V2 Git-normalized contents and other-service/build/ignore files unchanged; no remote client/scheduler/JVM-lock implementation. The final tree has15 modified tracked files and18 new files, all within documented scope. Logs, verification-only scripts, validators/caches and build artifacts remain ignored. Branch remains feature/transaction-design at cbb5179 with changes uncommitted; no commit, push or merge was performed.
+
+## D-019 - M1.3-D synthetic charge and full-refund execution
+
+**Status: implementation explicitly authorized; user acceptance pending.** The attached D request accepts C for progression subject to baseline verification. Local/remote main both resolve to expected PR #4 merge52493ac7d28fbfd3a1bec9c98caafe7dde1ce12e after fetch; ff-only synchronization reported already up to date. Starting tree was clean. Full baseline verification passed311 (Checkout85/Inventory129/Payment58/Notification39), 0 failures/errors/skips. C is therefore accepted for progression. Dedicated feature/m1.3-d-payment-execution branches from that main. No commit, push, force operation or merge to main is authorized/performed. Historical D-018 uncommitted/pending-C statements describe its earlier checkpoint and are superseded by PR #4/current acceptance.
+
+### Actual implementation and migration inventory
+
+D adds PUT /api/v1/payments/{paymentId}, PUT /api/v1/payments/{paymentId}/refunds/{refundId}, and GET of that refund resource. Existing payment GET remains read-only and compatible with M1.2 fixtures. Controller parses exact JSON, application validates canonical UUID/money/currency/reason, transactional JDBC execution extends PaymentFoundationRepository/PaymentRepository and delegates pure policy interpretation to SyntheticExecutor. RefundResponse intentionally omits internal reason/policy fields from RefundRecord. No second persistence model, dependency, table, seed data or shared library was added.
+
+New service-owned V3__terminal_metadata.sql adds BEFORE UPDATE guards on payment/refund: after a terminal state, any changed row metadata is rejected, including updatedAt. V1/V2 remain unchanged. Existing V2 checks/guards still enforce identity/payload/createdAt immutability, non-regressing finite supported-range timestamps, terminal state immutability, retained policy immutability, one charge per purchase, one full refund per successful charge, matching currency/amount and outcome consistency. V3 changes no existing rows; upgrade testing preserves legacy policy-less PENDING, terminal charge/refund and policy JSON snapshots. Database owners retain administrative powers; application runtime privileges are the stated enforcement boundary against deletion/DDL, not an adversarial administrator guarantee.
+
+### Charge algorithm and local transaction
+
+A single enclosing READ COMMITTED transaction calls the extended foundation admission and resolution logic:
+
+1. Lexical request validation occurs before SQL. Use stable payment/purchase/reservation UUIDs, exact positive signed-int64 amount and INR only.
+2. INSERT payment PENDING with ON CONFLICT DO NOTHING RETURNING arbitrates both PK/paymentId and UNIQUE/purchaseId. Targeting only the PK could raise the other unique violation under contention. No uniqueness exception is caught and followed by more queries in an aborted transaction.
+3. In a separate READ COMMITTED statement, lock the requested existing payment row FOR UPDATE. If absent after conflict arbitration, the purchase is bound elsewhere: PURCHASE_PAYMENT_EXISTS. Compare canonical purchase/reservation/amount/currency; mismatch is PAYMENT_ID_REUSED. No overwrite or new identity.
+4. Only a newly inserted identity selects and persists its internal policy. Selection is a pure local callback, not HTTP or configuration-dependent processing. Policy insertion shares the transaction and V2 charge_policy_guard reacquires the same parent lock safely.
+5. Return existing terminal rows unchanged, bypassing the interpreter and all UPDATEs. For PENDING, require a complete supported retained policy and apply a guarded WHERE state='PENDING' update under the row lock. Set declineCode only for definitive DECLINED and updatedAt=GREATEST(previous updatedAt,createdAt,clock_timestamp()). This preserves order even if current DB wall time is behind an already persisted timestamp.
+6. Commit before returning the admission result to the controller. New resource is201+Location; matching replay is200. New normal PENDING is uncommitted and invisible; admission/policy/resolution either all commit or all roll back. Commit acknowledgement loss remains unknown, resolved with the original identity.
+
+Existing B admitCharge remains a storage-only primitive for retained/internal fixtures and delegates to the same admission implementation. D's public route always supplies the enclosing resolution transaction. This preserves baseline semantics without registering an alternative pending-only public admission path.
+
+### Refund algorithm, identity arbitration and precedence
+
+A single enclosing READ COMMITTED transaction locks the requested parent payment first. Missing parent is PAYMENT_NOT_FOUND. Canonical validation precedes SQL and rejects unsupported currency/reason even when another business conflict could apply. Under the parent lock:
+
+1. Look up global refundId. If it exists, compare immutable parent/amount/currency/reason first; mismatch is REFUND_ID_REUSED. Never lock another parent's refund on this conflicting path. Matching parent/refund takes its refund row lock for pending resolution.
+2. If no matching identity exists, another refund associated with this parent gives PAYMENT_REFUND_EXISTS. Then require definitive SUCCEEDED and matching full amount/currency; failures are PAYMENT_NOT_SUCCEEDED or REFUND_AMOUNT_MISMATCH.
+3. Build the pure candidate policy after parent/payload eligibility and INSERT refund PENDING using ON CONFLICT DO NOTHING RETURNING across both unique keys. The candidate becomes the retained choice only if that INSERT wins; a different-parent same-ID contender discards its candidate and compares the committed winner. There is no external execution before arbitration. Existing policy is never replaced.
+4. V2 refund_guard locks/checks the same parent, matching the application's parent-before-refund order. A global-ID loser compares immutable fields without acquiring an opposing parent's lock. Same-parent requests serialize on their parent; different parents sharing one refundId serialize through PostgreSQL uniqueness.
+5. Matching terminal refunds return unchanged. Supported PENDING resolves through the retained policy and guarded state update with non-regressing timestamps. Commit admission, policy and resolution together. The original successful payment row is never updated by refund execution.
+
+**Precedence decision where the contract is silent:** lexical validation first, parent existence next, already-visible refund identity/payload conflict, already-bound parent refund identity, then new-operation state/full-amount eligibility. If a competing identity is not yet visible when an ineligible new request is checked, its observed eligibility conflict may be returned; a later replay with an established identity gets the identity conflict. No generic integrity exception is guessed to mean a specific business error. AdmissionConflict is an explicit repository classification from observed rows (retaining the B DataIntegrityViolationException compatibility); arbitrary SQL constraint errors remain sanitized500.
+
+Refund GET validates both UUIDs, checks parent existence, then returns only a refund whose immutable paymentId matches that parent. Wrong existing parent gets REFUND_NOT_FOUND; absent parent gets PAYMENT_NOT_FOUND. GET performs no admission or resolution. No Inventory lookup is made: the trusted Checkout caller must later establish expiry evidence. RESERVATION_EXPIRED is the only allowed reason; CD-2 remains deferred.
+
+### Deterministic policy and uncertainty
+
+Production SyntheticExecutor has no configurable selector: AEGIS_SUCCESS_V1/NORMAL_SUCCESS/SUCCEEDED for both valid charge and full refund. No random/UUID/time-based outcome, client header/body switch, profile or environment-based failure scenario exists. Policy interpretation is version/scenario/chosen-outcome validation, not a real provider request.
+
+Terminal replay does not call the interpreter. Supported PENDING uses retained inputs; GET stays PENDING/read-only. Raw nonempty policy strings are mapped without requiring a known version (including whitespace allowed by V2); support validation belongs to the interpreter, preserving read compatibility. Missing/unknown/inconsistent retained policy logs an internal CHARGE_POLICY_UNRESOLVED or REFUND_POLICY_UNRESOLVED diagnostic with operation identity, returns sanitized INTERNAL_ERROR and preserves the original pending row/metadata. It does not invent a new policy, decline or failed refund. Legacy terminal rows without policy remain replayable unchanged; legacy PENDING without policy is readable but unresolved.
+
+TestConfiguration/TestPolicy exists solely in test sources and is explicitly loaded by the integration harness. It exercises DECLINE_V1, REFUND_FAIL_V1 and committed pending fixtures; altered test defaults plus application-context restarts demonstrate retained-policy authority. These are not selectable application configuration features. A terminal FAILED refund cannot restart or be replaced by another refund identity; future Checkout must keep its compensation obligation visible. D implements no Checkout state change.
+
+### API/status inventory
+
+| Operation | Success | Business/request errors |
+|---|---|---|
+| PUT payment | 201 new + relative Location; 200 matching existing | 400 INVALID_REQUEST; 409 PAYMENT_ID_REUSED/PURCHASE_PAYMENT_EXISTS; 415 UNSUPPORTED_MEDIA_TYPE |
+| GET payment | 200 stored snapshot | 400 INVALID_REQUEST; 404 PAYMENT_NOT_FOUND |
+| PUT refund | 201 new + relative Location; 200 matching existing | 400 INVALID_REQUEST; 404 PAYMENT_NOT_FOUND; 409 REFUND_ID_REUSED/PAYMENT_REFUND_EXISTS/PAYMENT_NOT_SUCCEEDED/REFUND_AMOUNT_MISMATCH; 415 UNSUPPORTED_MEDIA_TYPE |
+| GET refund | 200 stored refund under correct parent | 400 INVALID_REQUEST; 404 PAYMENT_NOT_FOUND/REFUND_NOT_FOUND |
+
+All paths use sanitized500 INTERNAL_ERROR for unexpected failures and503 SERVICE_UNAVAILABLE for genuine storage unavailability/potentially unknown mutation outcomes. Business DECLINED and refund FAILED are response states with201/200, never substitutes for transport/storage errors. JSON parsing rejects unknown/missing fields, duplicate properties, trailing documents, wrong types, fractional or overflowing int64 values without coercion/rounding. Mathematically integral JSON numbers such as200.0 are accepted as exact integers, consistent with JSON Schema integer semantics. Positive/currency/reason checks run before persistence. UUID case is semantically normalized through UUID parsing.
+
+Only the three newly verified Payment operations' implementation-status metadata and Payment descriptive metadata changed; all wire paths/shapes/enums/codes/statuses remain unchanged. Other three contracts and service implementations remain regression baselines.
+
+### Minimum runtime role and enforcement layers
+
+Provision separate service-local migrator and runtime credentials externally. Runtime needs CONNECT on aegis_payment, USAGE on its schema, SELECT/INSERT on payment/charge_policy/refund, UPDATE(state,decline_code,updated_at) on payment and UPDATE(state,updated_at) on refund. Grant no policy/payload/identity/createdAt updates, DELETE/TRUNCATE/DDL, Flyway-history access or sibling-database connection. Migrations create no roles/databases; ownership stays with the migrator. HTTP caller authentication remains outside this trusted local checkpoint.
+
+Database guarantees: PK/UNIQUE/FK, positive INR money, finite ordered timestamps, immutable identities/policies, full-refund parent consistency, terminal state/metadata guards. Application/transaction guarantees: validated canonical conflict selection, only supported policy execution, every normal new operation includes policy+terminal resolution atomically, terminal replay skips execution, correct-parent query and commit-before-response. Legacy compatibility intentionally means the DB does not require every historical charge to have policy metadata. No claim is made that database row constraints prove Inventory evidence, Checkout authorization or distributed exactly-once execution.
+
+### Test evidence map and practical learning
+
+Independent Boot contexts/HTTP servers/pools share real PostgreSQL17.11 under narrow runtime credentials. Contenders start through barriers, then a deliberately held table/parent row lock is released only after pg_stat_activity shows both blocked operations. Pending resolutions count one interpreter invocation across instances. Tests cover same/conflicting IDs, distinct IDs for one purchase/charge, cross-parent refund identity, immutable payloads and policy, DECLINED/FAILED, supported/unsupported/missing/inconsistent PENDING, timestamps behind a future persisted updatedAt, int64 maximum/invalid boundaries, strict request controls, proper parent query, restart and role restrictions.
+
+Test-only SQL triggers fail after charge identity/policy admission, charge terminal update, refund insertion and refund terminal update; independent observations verify complete rollback and subsequent original-ID admission. A separate test-only advisory gate pauses normal execution after policy/refund insertion: another connection's GET sees404, not a committed intermediate PENDING; the eventual response is terminal201. Advisory locks are test coordination only, absent from production code. Test-only forwarding servers drop HTTP responses after committed charge/refund; matching replay returns identical result and one logical row. Actual PostgreSQL termination produces sanitized503 for payment GET/PUT and refund GET/PUT. V2->V3 upgrade preserves row snapshots and newly forbids terminal metadata updates.
+
+AEGIS learning implications: paymentId binds a replay, while unique purchaseId blocks a new charge identity from duplicating the same purchase. Repeated handler calls can still occur; one retained logical effect is not distributed exactly-once delivery. Missing HTTP acknowledgement cannot undo a committed SUCCEEDED row. Retained policy prevents a restarted/new process from choosing a different outcome. PostgreSQL constraints/locks arbitrate across processes rather than JVM locks. Refund is a separately committed compensation, so charge remains SUCCEEDED and a FAILED refund leaves an obligation. Downstream idempotency protects repeated effects; future Checkout generation fencing separately prevents stale workers from advancing local workflow state.
+
+### Limitations and next checkpoint
+
+No OS-process kill/crash experiment, PostgreSQL COMMIT-acknowledgement severing, cross-service payment/expiry/refund trace, worker fencing/recovery, real payment integration, authentication/adversarial testing, sustained-load benchmark or research measurement is established. Application-context restart and dropped HTTP response tests are labeled accordingly. Shared PostgreSQL resources, manual provisioning and UTC JVM portability remain operational constraints. Timing budgets are unmeasured; no bounded business-completion guarantee. Supported pending synthetic operations can resolve on PUT; unsupported legacy rows need reviewed investigation, not automatic repair. Final verification below passed; no observed blocking defect remains.
+
+Recommended E, only after explicit authorization: Checkout POST acceptance with scoped client key/fixed IDs, durable intents/evidence and guarded forward/compensation progression using the completed downstream contracts. F remains autonomous recovery/dispatch/Inventory expiry. No E/F implementation has started and M1.3 is not accepted complete.
+### Development/environment findings before final verification
+
+Initial targeted verification passed133 tests; the expanded run passed140 and the first full reactor passed393, each with0 failures/errors/skips. Final review added whitespace-only retained-policy compatibility cases: V2 permits nonempty whitespace, so SyntheticPolicy now represents that raw retained metadata and the interpreter rejects it as unsupported. Reads remain possible, pending PUT returns diagnostic-backed500 unchanged; no replacement policy or public semantic change. Three additional cases bring Payment to143.
+
+The metadata hardening run executed143 tests with0 failures/errors/skips but its verify command failed in Boot repackage: the first standalone smoke helper launched Oracle's javapath shim and terminated only that shim, leaving child JVM7944 holding the JAR. The earlier cleanup message was incomplete. CIM command line and the smoke startup log positively identified that verification-owned child; it was stopped. The helper now resolves java.home and launches the actual JDK java.exe, verifies its PID matches Spring's PID and awaits its exit. No unrelated Java process was stopped. Final reactor, targeted verification, packaging and corrected standalone smoke evidence follow below; no failed command is described as a successful verify.
+
+### Final verification evidence (2026-11-29)
+
+All commands ran from D:\agies with the existing ignored MAVEN_USER_HOME=D:\agies\.m2 cache. Java21.0.10, Boot4.1.1, Maven3.9.15, PostgreSQL17.11, Testcontainers2.0.5 and framework-managed tests remain unchanged. Docker Desktop Linux Engine29.3.1 initially was stopped; docker desktop start recovered it before baseline. No dependency installation/version override, cloud or Compose was introduced. UTC JVM remains required for this host's JDBC timezone-alias portability.
+
+| Service | Baseline retained | New D cases | Final tests | Failures | Errors | Skips |
+|---|---:|---:|---:|---:|---:|---:|
+| Checkout | 85 | 0 | 85 | 0 | 0 | 0 |
+| Inventory | 129 | 0 | 129 | 0 | 0 | 0 |
+| Payment | 58 | 85 | 143 | 0 | 0 | 0 |
+| Notification | 39 | 0 | 39 | 0 | 0 | 0 |
+| Total | 311 | 85 | 396 | 0 | 0 | 0 |
+
+Final `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B verify` passed all five reactor projects and396 tests, 0 failures/errors/skips (logs/m1.3-d-final-reactor.log), after the positively identified stale smoke JVM was removed. Earlier baseline passed311 (logs/m1.3-d-baseline.log), first targeted run133 (logs/m1.3-d-payment.log), intermediate target140 and first full393 (logs/m1.3-d-reactor.log). The143-test run in logs/m1.3-d-payment-final.log had no test failures/errors/skips but failed repackage, as explained above; it is not a successful verify command. Final targeted/package/corrected smoke evidence is recorded separately below.
+
+Payment class totals: retained PaymentController6, PaymentService8, FoundationPersistence24, PaymentApplication19, StorageUnavailable1 (now expanded assertions for all4 routes); new PaymentExecutionController23, PaymentExecutionService11, SyntheticExecutor6, PaymentExecution44 and PaymentMigration1. Migration count/upgrade assertions were adjusted without deleting baseline cases; historical V1->V2 explicitly targets2, and the new upgrade covers V2->V3 preservation. The metadata-edge tests model a DB clock behind an already persisted future timestamp; no host-clock mutation is claimed.
+
+### Exact changed-file inventory
+
+```text
+AGENTS.md
+README.md
+contracts/payment-v1.json
+docs/ARCHITECTURE.md
+docs/DECISIONS.md
+docs/M1_3_TRANSACTION_DESIGN.md
+docs/PROJECT_SPEC.md
+docs/ROADMAP.md
+services/payment-simulator/src/main/java/io/aegis/payment/api/ApiErrors.java
+services/payment-simulator/src/main/java/io/aegis/payment/api/ExecutionRequests.java
+services/payment-simulator/src/main/java/io/aegis/payment/api/PaymentExecutionController.java
+services/payment-simulator/src/main/java/io/aegis/payment/api/RefundResponse.java
+services/payment-simulator/src/main/java/io/aegis/payment/application/PaymentExecutionService.java
+services/payment-simulator/src/main/java/io/aegis/payment/application/RefundNotFoundException.java
+services/payment-simulator/src/main/java/io/aegis/payment/application/SyntheticExecutor.java
+services/payment-simulator/src/main/java/io/aegis/payment/domain/Payment.java
+services/payment-simulator/src/main/java/io/aegis/payment/domain/SyntheticPolicy.java
+services/payment-simulator/src/main/java/io/aegis/payment/infrastructure/persistence/PaymentExecutionTransactions.java
+services/payment-simulator/src/main/java/io/aegis/payment/infrastructure/persistence/PaymentFoundationRepository.java
+services/payment-simulator/src/main/resources/db/migration/V3__terminal_metadata.sql
+services/payment-simulator/src/test/java/io/aegis/payment/FoundationPersistenceTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/PaymentApplicationTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/PaymentExecutionTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/PaymentMigrationTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/StorageUnavailableTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/api/PaymentExecutionControllerTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/application/PaymentExecutionServiceTest.java
+services/payment-simulator/src/test/java/io/aegis/payment/application/SyntheticExecutorTest.java
+```
+
+### Final targeted, packaging, contract and cleanup results
+
+| Exact command | Actual final outcome |
+|---|---|
+| `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B -pl services/payment-simulator -am verify` | PASS143, 0 failures/errors/skips and successful packaging after cleanup; logs/m1.3-d-payment-verified.log |
+| `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B verify` | PASS396, 0 failures/errors/skips; logs/m1.3-d-final-reactor.log |
+| `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B -pl services/payment-simulator -am '-DskipTests' package` | PASS independent executable packaging; tests deliberately not executed by this command; logs/m1.3-d-package.log |
+| `python logs/verify_payment_jar.py` | PASS corrected actual-JDK launch/PID match, empty default transaction DB, Flyway versions1/2/3, separate migrator/restricted runtime, charge/refund creation/replay/GET and unchanged original charge; actual JVM exited/container removed; logs/m1.3-d-jar-verification.log and logs/m1.3-d-jar-startup.log |
+| `.\.tools\openapi-validator\Scripts\python.exe logs/verify_payment_contracts.py` | PASS all4 OpenAPI3.1 specs using openapi-spec-validator0.9.0; all9 actual Payment/Refund/Problem response samples using jsonschema4.26.0 Draft2020-12, referenced schemas and FormatChecker; logs/m1.3-d-contracts.log |
+
+Specification/schema validation and these representative responses do not certify exhaustive runtime conformance or distributed safety. All six charge/refund state variants are represented in the response samples. Application-context restart, simulated HTTP response loss, test cleanup process termination and PostgreSQL commit-acknowledgement loss are distinct; only the stated cases ran. No OS-process interruption/recovery experiment or real payment was performed.
+
+### M1.3-D acceptance checklist
+
+- [x] PR #4/main ancestry and clean baseline verified; C accepted for progression after311-test baseline.
+- [x] Dedicated feature/m1.3-d-payment-execution from52493ac; accepted A/B/C preserved.
+- [x] Three authorized new operations; existing GET behavior preserved; no E/F implementation.
+- [x] Stable identities, canonical conflicts, parent/purchase uniqueness and full-refund constraints.
+- [x] Retained deterministic policy, supported pending resolution and immutable terminal replay.
+- [x] Unsupported/missing/inconsistent/whitespace metadata stays unresolved; no replacement outcomes.
+- [x] Local READ COMMITTED admission/resolution, PostgreSQL locks/guards and complete rollback.
+- [x] Terminal metadata V3, finite/non-regressing timestamps and unchanged applied V1/V2.
+- [x] Real PostgreSQL duplicate/conflict/pending/failure/restart/role/upgrade tests.
+- [x] All311 baseline cases retained;85 new D cases; final396 pass with0 failures/errors/skips.
+- [x] Targeted143 verify, packaging, actual-JDK startup and verified process/container cleanup pass.
+- [x] All4 specifications and9 actual responses validate; scope/links/roadmap checks pass.
+- [x] Exact runtime grants and layer-specific guarantees/limits documented; no default transaction fixtures.
+- [x] No commit, push, merge to main, new dependency, infrastructure or later-checkpoint work.
+- [ ] User acceptance of M1.3-D.
+- [ ] Explicit authorization for M1.3-E. Complete M1.3 remains unaccepted/incomplete.
+
+Final tree:15 modified tracked files and13 new files (28 total, listed above), all Payment/related documentation/metadata. Other service implementations/contracts, Payment V1/V2, Maven/wrapper/ignore are unchanged. Six phases and25 milestone names are unchanged. Logs, verification-only scripts, isolated validator/cache and targets stay ignored. Current HEAD remains52493ac on feature/m1.3-d-payment-execution; all D changes are uncommitted. No blocking defect remains observed after final verification; unverified properties and operational limits above remain explicit.

@@ -6,7 +6,7 @@ Aegis is a research/learning project. The synthetic checkout environment is a te
 
 ## Current state
 
-M1.1 and M1.2 are accepted for progression by the user (2026-10-24). E is integrated on main at `7fe74c1`; the 2026-10-21 F audit passed 166 tests. The refined M1.3-A design is accepted for progression. M1.3-B is accepted for progression. M1.3-C Inventory reservation lifecycle is implemented, verified (311 reactor tests), pending user acceptance; no distributed workflow execution exists. See [transaction design](docs/M1_3_TRANSACTION_DESIGN.md) and [decision record](docs/DECISIONS.md).
+M1.1 and M1.2 are accepted for progression by the user (2026-10-24). E is integrated on main at `7fe74c1`; the 2026-10-21 F audit passed 166 tests. The refined M1.3-A design is accepted for progression. M1.3-B is accepted for progression. M1.3-C is accepted for progression after PR #4/baseline verification. M1.3-D synthetic charge/full-refund execution is implemented, verified (396 reactor tests), pending user acceptance; no distributed workflow execution exists. See [transaction design](docs/M1_3_TRANSACTION_DESIGN.md) and [decision record](docs/DECISIONS.md).
 
 Implemented endpoints:
 
@@ -19,10 +19,13 @@ Implemented endpoints:
 | Inventory | PUT `/api/v1/reservations/{reservationId}/commit` | Atomic ACTIVE-to-COMMITTED before DB deadline; idempotent replay |
 | Inventory | PUT `/api/v1/reservations/{reservationId}/release` | Atomic release/expiry reclamation; idempotent replay |
 | Payment Simulator | GET `/api/v1/payments/{paymentId}` | Read stored PENDING/SUCCEEDED/DECLINED outcome |
+| Payment Simulator | PUT `/api/v1/payments/{paymentId}` | 201 new synthetic charge identity; 200 matching replay; retained deterministic outcome |
+| Payment Simulator | PUT `/api/v1/payments/{paymentId}/refunds/{refundId}` | 201 new full refund; 200 replay; one refund identity per successful charge |
+| Payment Simulator | GET `/api/v1/payments/{paymentId}/refunds/{refundId}` | Read refund under its correct parent; no resolution during GET |
 | Notification | POST `/api/v1/notifications` | 201 new; 200 identical replay; 409 conflicting identity |
 | Notification | GET `/api/v1/notifications/{notificationId}` | Read synthetic stored receipt |
 
-No charge/refund execution, orchestration, autonomous expiry/recovery, resilience policy, delivery worker, telemetry stack, or Compose behavior is implemented. STORED means a local receipt, never actual email delivery or authoritative purchase confirmation.
+No Checkout orchestration, autonomous expiry/recovery, resilience policy, delivery worker, telemetry stack, or Compose behavior is implemented. STORED means a local receipt, never actual email delivery or authoritative purchase confirmation.
 
 ## Build and test
 
@@ -65,7 +68,7 @@ One PostgreSQL server with separate service databases/roles is the intended topo
 - [Contributor instructions](AGENTS.md)
 - OpenAPI: [Checkout](contracts/checkout-v1.json), [Inventory](contracts/inventory-v1.json), [Payment](contracts/payment-v1.json), [Notification](contracts/notification-v1.json)
 
-Accepted B contract refinements are applied. M1.2 operation metadata now reports implemented; Inventory reservation operations are now registered in C; Checkout/Payment mutation operations remain reserved. Notification receiver replay (201 new, 200 same, 409 conflict) is implemented in accepted M1.2-D.
+Accepted B contract refinements are applied. M1.2 operation metadata now reports implemented; Inventory reservation operations are now registered in C; Payment charge/refund operations are registered in D; Checkout mutation operations remain reserved. Notification receiver replay (201 new, 200 same, 409 conflict) is implemented in accepted M1.2-D.
 
 ## Local logs
 
@@ -91,7 +94,7 @@ Use separate databases/roles; no service connects to another service database. S
 
 | Service | Database / default app role | Required runtime privileges |
 |---|---|---|
-| Payment | `aegis_payment` / `aegis_payment_app` | CONNECT, schema USAGE, SELECT on payment only |
+| Payment | `aegis_payment` / `aegis_payment_app` | CONNECT, schema USAGE; SELECT/INSERT on payment, charge_policy, refund; UPDATE(state,decline_code,updated_at) on payment; UPDATE(state,updated_at) on refund |
 | Notification | `aegis_notification` / `aegis_notification_app` | CONNECT, schema USAGE, SELECT on notification_receipt; INSERT on notification_id, purchase_id, kind only |
 
 Revoke PUBLIC connection/schema-create privileges appropriately. Runtime roles must not own objects, update/delete receipts, create tables, or connect to sibling databases. Provision/grant privileges with an administrator outside the service; migrations create only service-owned objects. No runtime credentials are embedded. Payment migrations insert **no outcomes**; its records exist only in isolated test fixtures. Notification has no seed data or workers.
@@ -119,7 +122,7 @@ $env:MAVEN_USER_HOME = 'D:\agies\.m2'
 
 D full verification (historical): **105 tests, zero failures/errors/skips**. Payment 34, Notification 39, Inventory regression 31, Checkout startup 1. Flyway validation, real PostgreSQL constraints/role isolation, database outages, two-instance duplicate races, waiting behind uncommitted rows, and application-context restart were tested. Reports are under each module's `target/surefire-reports`; logs are ignored under `logs/m1.2-d-*.log`. Testcontainers provisions and cleans disposable environments; no manual database is needed for automated tests.
 
-The two Notification instances have independent Spring contexts/HTTP servers/pools in one test JVM. Restart closes/recreates one full application context while preserving PostgreSQL; this is not an OS-process crash or complete deployment restart experiment. Full process/deployment reproducibility remains M1.4. Dedicated full OpenAPI validation remains unavailable; tests check response fields against the authoritative contracts plus statuses, enums, nulls and errors. Contracts remain unchanged.
+The two Notification instances have independent Spring contexts/HTTP servers/pools in one test JVM. Restart closes/recreates one full application context while preserving PostgreSQL; this is not an OS-process crash or complete deployment restart experiment. Full process/deployment reproducibility remains M1.4. At that historical M1.2-D run, dedicated full OpenAPI validation was unavailable; subsequent B/D validation evidence is recorded below. That run checked response fields, statuses, enums, nulls and errors without changing contracts.
 
 ## Checkout development (M1.2-E)
 
@@ -148,21 +151,21 @@ The user accepted M1.2 for progression to M1.3-A. The 21 October audit verified 
 
 B now hardens Payment timestamps through V2 and runs isolated dedicated OpenAPI validation. Existing five endpoints retain their M1.2 behavior; C adds only the four Inventory reservation handlers.
 
-[The M1.3-A proposal](docs/M1_3_TRANSACTION_DESIGN.md) covers workflow ordering, safety/liveness, state transitions, durable identities, rejection retention, concurrency, compensation, recovery and proposed contract deltas. The user accepted the refined baseline, accepted B for progression and authorized C only; D and later remain unauthorized.
+[The M1.3-A proposal](docs/M1_3_TRANSACTION_DESIGN.md) covers workflow ordering, safety/liveness, state transitions, durable identities, rejection retention, concurrency, compensation, recovery and proposed contract deltas. The user accepted the refined baseline, accepted B/C for progression and authorized D only; E and later remain unauthorized.
 
 ## M1.3-B persistence foundations
 
 Three new service-owned `V2__transaction_foundations.sql` migrations add Checkout key/workflow/intent/observation/notification-intent storage; Inventory request outcomes and reservation snapshots; and Payment finite timestamp guards, immutable policy and refund storage. Applied V1 migrations are untouched. No sample purchases/payments/refunds are inserted on startup.
 
-New internal repositories support canonical replay/conflict, atomic storage admission, mappings and fenced observation writes. These are not registered HTTP mutations. At B, Inventory allocation/conservation/expiry execution was unimplemented; C adds it as described below. Charge/refund outcome execution, orchestration, workers and notification dispatch remain unimplemented. Payment admission persists PENDING metadata; later D execution must resolve under its encompassing local transaction. No success is fabricated by B.
+New internal repositories support canonical replay/conflict, atomic storage admission, mappings and fenced observation writes. These are not registered HTTP mutations. At B, Inventory allocation/conservation/expiry execution was unimplemented; C adds it as described below. D now executes synthetic charge/full-refund outcomes. Checkout orchestration, workers and notification dispatch remain unimplemented. Payment admission persists PENDING metadata; later D execution must resolve under its encompassing local transaction. No success is fabricated by B.
 
-Manual runtime privileges stay minimal: existing reads need their existing SELECT grants. Only when internal B writer primitives are deliberately used, grant Checkout SELECT/INSERT on purchase, purchase_key, purchase_workflow, workflow_intent and workflow_observation plus UPDATE on purchase_workflow/workflow_observation only; Inventory now needs the exact C grants in Manual Inventory development above; Payment SELECT/INSERT on payment/charge_policy/refund plus the reads required by local triggers. Do not grant DELETE/TRUNCATE/DDL, migration-history writes or cross-database access. Tests use broader business-table UPDATE grants specifically to exercise guarded/illegal updates. Migrator ownership remains separate; application migrations create no roles/databases. No complete deployment/provisioning script is introduced.
+Manual runtime privileges stay minimal: existing reads need their existing SELECT grants. Only when internal B writer primitives are deliberately used, grant Checkout SELECT/INSERT on purchase, purchase_key, purchase_workflow, workflow_intent and workflow_observation plus UPDATE on purchase_workflow/workflow_observation only; Inventory now needs the exact C grants in Manual Inventory development above; Payment now needs the exact D grants listed above, including narrowly scoped state/timestamp updates. Do not grant DELETE/TRUNCATE/DDL, migration-history writes or cross-database access. Tests use broader business-table UPDATE grants specifically to exercise guarded/illegal updates. Migrator ownership remains separate; application migrations create no roles/databases. No complete deployment/provisioning script is introduced.
 
 Build/test command remains `.\mvnw.cmd -B verify`. This workspace uses `$env:MAVEN_USER_HOME='D:\agies\.m2'` and `$env:MAVEN_OPTS='-Dmaven.repo.local=D:/agies/.m2'` for its ignored local cache. Testcontainers creates disposable PostgreSQL environments; migration tests validate service-owned versions (Inventory now V1/V2/V3; its local-profile tests also include the repeatable catalog fixture). Existing query fixtures remain test-only; their cleanup cascades across new service-local foreign keys.
 
 Dedicated contract tool is isolated at `.tools/openapi-validator` (ignored), not an application dependency. `openapi-spec-validator 0.9.0` checks all four OpenAPI3.1 specifications; `jsonschema 4.26.0` checks 25 schema examples. Specification validation does not certify an unimplemented route or prove distributed safety. See D-017 for actual command/test evidence and the changed-file inventory.
 
-B final verification: **231 tests, zero failures/errors/skips** (Checkout85, Inventory49, Payment58, Notification39), including65 new PostgreSQL foundation cases. V1-to-V2 data preservation and invalid legacy timestamp rejection passed. Full reactor and independent changed-service packaging passed; four JARs contain current migrations and no test fixtures. Final log: `logs/m1.3-b-final-verified.log`; contracts: `logs/m1.3-b-final-contracts.log`. B was subsequently accepted for progression by the explicit C authorization. See C evidence below; C acceptance remains pending.
+B final verification: **231 tests, zero failures/errors/skips** (Checkout85, Inventory49, Payment58, Notification39), including65 new PostgreSQL foundation cases. V1-to-V2 data preservation and invalid legacy timestamp rejection passed. Full reactor and independent changed-service packaging passed; four JARs contain current migrations and no test fixtures. Final log: `logs/m1.3-b-final-verified.log`; contracts: `logs/m1.3-b-final-contracts.log`. B was subsequently accepted for progression by the explicit C authorization. See C evidence below; C was subsequently accepted for progression by D authorization after baseline verification.
 
 ## M1.3-C reservation behavior
 
@@ -170,4 +173,16 @@ Use the four Inventory contracts listed above. New identities bind purchaseId/sk
 
 GET may show overdue ACTIVE: reads do not mutate stock. Idle reservations retain reserved stock until a command reclaims them; autonomous cleanup belongs to F. A timeout means the mutation outcome may be unknown: retry the original identity/payload. None of these operations provides cross-service atomicity or authenticates callers. See D-018 in [DECISIONS.md](docs/DECISIONS.md) for verification, limitations and pending acceptance.
 
-Final C verification (2026-10-25): `.\mvnw.cmd -B verify` passed **311 tests, 0 failures, 0 errors, 0 skips**: Checkout85, Inventory129, Payment58, Notification39. All231 previous tests remain, with80 new C cases. Inventory independent packaging and executable-JAR startup with PostgreSQL/narrow runtime grants passed. All four OpenAPI3.1 documents passed openapi-spec-validator0.9.0; six actual Inventory responses passed referenced JSON Schema/format checks with jsonschema4.26.0. Evidence/commands and limitations are in D-018; no D implementation or C acceptance is implied.
+Final C verification (2026-10-25): `.\mvnw.cmd -B verify` passed **311 tests, 0 failures, 0 errors, 0 skips**: Checkout85, Inventory129, Payment58, Notification39. All231 previous tests remain, with80 new C cases. Inventory independent packaging and executable-JAR startup with PostgreSQL/narrow runtime grants passed. All four OpenAPI3.1 documents passed openapi-spec-validator0.9.0; six actual Inventory responses passed referenced JSON Schema/format checks with jsonschema4.26.0. That historical C evidence is in D-018; subsequent C acceptance and D implementation are recorded in D-019.
+
+## M1.3-D synthetic Payment execution
+
+Normal valid charge/refund admissions resolve to SUCCEEDED using retained AEGIS_SUCCESS_V1/NORMAL_SUCCESS policy. New identity201 and replay200 describe creation/replay, not a promised business success. Existing supported PENDING resolves only through matching PUT; GET stays read-only. Terminal states and timestamps are immutable; terminal replay never executes the policy again. Unsupported/missing/inconsistent policy leaves existing PENDING unchanged and returns sanitized INTERNAL_ERROR. No real money, provider or caller-selectable outcome controls exist.
+
+Configure Payment separately with DB_URL, DB_USER, DB_PASSWORD, MIGRATION_USER, MIGRATION_PASSWORD and optional PORT. Runtime needs CONNECT/USAGE, SELECT/INSERT on payment/charge_policy/refund, UPDATE(state,decline_code,updated_at) on payment and UPDATE(state,updated_at) on refund. Grant no identity/policy/payload updates, DELETE/TRUNCATE/DDL/history access or sibling database connection. Migration owner remains separate. V3 freezes terminal metadata and preserves legacy rows. No migrations insert transaction fixtures. The trusted local HTTP-caller assumption is not authentication.
+
+Only full INR refunds with RESERVATION_EXPIRED are accepted. The original charge stays SUCCEEDED after refund. An established FAILED refund remains FAILED and blocks replacement identities; future Checkout must retain that compensation obligation. A timeout/missing acknowledgement never establishes decline or failed refund: reuse the original identity/payload.
+
+Run `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B -pl services/payment-simulator -am verify` for targeted tests, or `.\mvnw.cmd '-Dmaven.repo.local=D:/agies/.m2' -B verify` for all services. Docker Linux containers are required; Testcontainers provisions disposable PostgreSQL. See D-019 in [DECISIONS.md](docs/DECISIONS.md) for actual results, scope and limitations. D remains pending user acceptance; E has not begun.
+
+Final D verification (2026-11-29): **396 full-reactor tests, 0 failures, 0 errors, 0 skips** (Checkout85, Inventory129, Payment143, Notification39). Targeted Payment verify passed143; all311 baseline cases remain plus85 new D cases. Independent packaging and corrected actual-JDK startup/cleanup passed with an empty migrated PostgreSQL database and narrow runtime grants. All4 OpenAPI specs and9 actual response samples validated. A smoke-launcher child-JVM lock initially blocked repackage; it was positively identified/removed and the helper corrected before final successful checks. See D-019 for commands, exact evidence and limitations. D is ready for review, not accepted automatically.

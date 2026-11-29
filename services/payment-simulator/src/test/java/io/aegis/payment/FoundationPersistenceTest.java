@@ -62,7 +62,7 @@ class FoundationPersistenceTest {
  @ParameterizedTest @ValueSource(strings={"created_at='-infinity'","updated_at='infinity'","created_at='0001-01-01 BC'","updated_at='10000-01-01'","amount_minor=201","state='DECLINED',decline_code='SIMULATED_DECLINE'"})
  void invalidTimeOrImmutableChargeRejected(String assignment){successfulFixture();assertThatThrownBy(()->jdbc.sql("UPDATE payment SET "+assignment).update()).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);}
  @Test void policyCannotBeRewritten(){pending();assertThatThrownBy(()->jdbc.sql("UPDATE charge_policy SET policy_version='OTHER'").update()).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);}
- @Test void migrationsAndRestrictedRole()throws Exception{flyway.validate();assertThat(flyway.info().applied()).hasSize(2);assertThatThrownBy(()->jdbc.sql("CREATE TABLE forbidden(id int)").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);assertThatThrownBy(()->jdbc.sql("DELETE FROM refund").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);assertThatThrownBy(()->DriverManager.getConnection(DB.getJdbcUrl().replace("/aegis_payment","/other_service"),"foundation_writer","test-only-password")).isInstanceOf(SQLException.class);}
+ @Test void migrationsAndRestrictedRole()throws Exception{flyway.validate();assertThat(flyway.info().applied()).hasSize(3);assertThatThrownBy(()->jdbc.sql("CREATE TABLE forbidden(id int)").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);assertThatThrownBy(()->jdbc.sql("DELETE FROM refund").update()).isInstanceOf(org.springframework.dao.DataAccessException.class);assertThatThrownBy(()->DriverManager.getConnection(DB.getJdbcUrl().replace("/aegis_payment","/other_service"),"foundation_writer","test-only-password")).isInstanceOf(SQLException.class);}
  @Test void v1DataSurvivesV2Upgrade()throws Exception {
   String schema="upgrade_fixture";
   Flyway.configure().dataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword()).schemas(schema).defaultSchema(schema).target("1").load().migrate();
@@ -71,7 +71,7 @@ class FoundationPersistenceTest {
    q.execute("SET search_path TO "+schema);q.execute("INSERT INTO payment VALUES ('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333',200,'INR','PENDING',NULL,'2026-10-24T00:00:00Z','2026-10-24T00:00:00Z')");
    try(var rows=q.executeQuery("SELECT row_to_json(payment)::text FROM payment")){rows.next();before=rows.getString(1);}
   }
-  var upgraded=Flyway.configure().dataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword()).schemas(schema).defaultSchema(schema).load();upgraded.migrate();upgraded.validate();
+  var upgraded=Flyway.configure().dataSource(DB.getJdbcUrl(),DB.getUsername(),DB.getPassword()).schemas(schema).defaultSchema(schema).target("2").load();upgraded.migrate();upgraded.validate();
   assertThat(Arrays.stream(upgraded.info().applied()).filter(m->"SQL".equals(m.getType().toString())).count()).isEqualTo(2);
   try(var c=FoundationDatabase.owner();var q=c.createStatement()){
    q.execute("SET search_path TO "+schema);try(var rows=q.executeQuery("SELECT row_to_json(payment)::text FROM payment")){rows.next();assertThat(rows.getString(1)).isEqualTo(before);}
