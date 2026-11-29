@@ -33,7 +33,12 @@ class StorageUnavailableTest {
             assertThat(response.statusCode()).isEqualTo(503);
             assertThat(response.headers().firstValue("Content-Type").orElse("")).contains("application/problem+json");
             assertThat(response.body()).contains("SERVICE_UNAVAILABLE").doesNotContain("PSQLException", "jdbc:postgresql", "test-only");
-            
+            for(String suffix:new String[]{"","/refunds/"+UUID.randomUUID()}) {
+                String body=suffix.isEmpty()?"{\"purchaseId\":\""+UUID.randomUUID()+"\",\"reservationId\":\""+UUID.randomUUID()+"\",\"amountMinor\":200,\"currency\":\"INR\"}":"{\"amountMinor\":200,\"currency\":\"INR\",\"reasonCode\":\"RESERVATION_EXPIRED\"}";
+                var failed=client.send(HttpRequest.newBuilder(URI.create(uri+suffix)).timeout(Duration.ofSeconds(8)).header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
+                assertThat(failed.statusCode()).as(failed.body()).isEqualTo(503);assertThat(failed.body()).contains("SERVICE_UNAVAILABLE").doesNotContain("PSQLException","jdbc:postgresql","test-only");
+            }
+            var refundGet=client.send(HttpRequest.newBuilder(URI.create(uri+"/refunds/"+UUID.randomUUID())).timeout(Duration.ofSeconds(8)).GET().build(),HttpResponse.BodyHandlers.ofString());assertThat(refundGet.statusCode()).isEqualTo(503);
         }
     }
 }

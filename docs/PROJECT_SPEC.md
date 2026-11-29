@@ -1,6 +1,6 @@
 # Aegis project specification
 
-Status: M1.3-A/B accepted for progression; M1.3-C Inventory lifecycle implemented, verified (311 reactor tests), pending user acceptance. Payment execution, Checkout orchestration and autonomous recovery remain unimplemented and unauthorized. See D-018 in DECISIONS.md for C evidence and limitations.
+Status: M1.3-A/B/C accepted for progression. D Payment synthetic charge/full-refund execution is implemented, verified (396 reactor tests), pending user acceptance. Checkout orchestration and autonomous recovery remain unimplemented. See D-019 in DECISIONS.md.
 
 ## 1. Problem and purpose
 
@@ -110,7 +110,7 @@ See [DECISIONS.md](DECISIONS.md) for status and [ROADMAP.md](ROADMAP.md) for aut
 
 The user accepted M1.2, including integrated E and the F audit, for progression; A/B are accepted and C Inventory execution is now explicitly authorized. Other later execution requires explicit authorization. Contracts live in [Checkout](../contracts/checkout-v1.json), [Inventory](../contracts/inventory-v1.json), [Payment](../contracts/payment-v1.json), and [Notification](../contracts/notification-v1.json). Contract labels describe the review snapshot; current implementation status is reported in README.
 
-M1.2 acceptance requires four independently startable applications; Inventory catalog reads against PostgreSQL; Notification creation and idempotent replay under concurrent duplicates; Checkout/Payment query behavior using test fixtures; passing service-level tests and Flyway migrations; and no cross-service database access. At M1.2, purchase submission, reservation commands, payment/refund execution, recovery and compensation were M1.3-reserved contracts. C now implements only the Inventory reservation operations. Do not populate production databases with fictional completed purchases/payments.
+M1.2 acceptance requires four independently startable applications; Inventory catalog reads against PostgreSQL; Notification creation and idempotent replay under concurrent duplicates; Checkout/Payment query behavior using test fixtures; passing service-level tests and Flyway migrations; and no cross-service database access. At M1.2, purchase submission, reservation commands, payment/refund execution, recovery and compensation were M1.3-reserved contracts. C implements Inventory reservation operations; D now adds synthetic Payment charge/full-refund operations. Do not populate production databases with fictional completed purchases/payments.
 
 Approved implementation choices: Spring MVC, Spring JDBC, service-owned Flyway SQL, Maven reactor, four independent applications, no shared Java implementation library, OpenAPI 3.x, `/api/v1`, UUID resources, RFC 9457-style Problem Details, Inventory price authority, INR minor units, and Testcontainers PostgreSQL tests. The documented Java 21/Boot baseline remains subject to actual build verification.
 
@@ -119,7 +119,7 @@ M1.2 schemas must not contain refund, recovery, reconciliation, or reservation-s
 
 ## 10. M1.2-D verified scope
 
-Payment GET reads only its database and preserves definitive versus pending state semantics. Notification POST/GET stores a synthetic receipt with PostgreSQL-enforced concurrent idempotency; neither STORED nor a receipt validates a purchase. Two service-owned V1 migrations add only payment and notification_receipt. There are no production payment outcome fixtures. Restricted roles, independent configuration, real PostgreSQL concurrency/outage tests and regression verification passed; see D-013 in DECISIONS. D was subsequently accepted for E progression. Payment/Checkout execution remains unimplemented; C adds Inventory reservation operations only.
+Payment GET reads only its database and preserves definitive versus pending state semantics. Notification POST/GET stores a synthetic receipt with PostgreSQL-enforced concurrent idempotency; neither STORED nor a receipt validates a purchase. Two service-owned V1 migrations add only payment and notification_receipt. There are no production payment outcome fixtures. Restricted roles, independent configuration, real PostgreSQL concurrency/outage tests and regression verification passed; see D-013 in DECISIONS. D was subsequently accepted for E progression. At M1.2 Payment/Checkout execution was unimplemented. C adds Inventory operations and D adds synthetic Payment execution; Checkout execution remains deferred.
 
 ## 11. M1.2-E implementation scope
 
@@ -137,4 +137,10 @@ B stores identity, immutable payload/policy, snapshots, unresolved obligations a
 
 C adds the four accepted reservation handlers, immutable admission/outcome arbitration, conserved available/reserved/sold balances and local READ COMMITTED lifecycle transactions. PostgreSQL row locks serialize lifecycle decisions; fresh database time after both reservation and catalog waits governs expiry. GET returns persisted state and never cleans up. Commands lazily materialize expiry, committing reclamation before an expiry conflict is returned. No autonomous expiry scheduler exists; eventual idle-stock reclamation remains conditional on commands until F.
 
-V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. No M1.3-C acceptance is implied.
+V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. C was subsequently accepted for progression by explicit D authorization after successful baseline verification; D acceptance remains pending.
+
+## M1.3-D Payment implementation boundary
+
+D extends the existing Payment foundations with charge PUT, full-refund PUT and refund GET. Normal AEGIS_SUCCESS_V1/NORMAL_SUCCESS admission plus resolution commits in one local READ COMMITTED transaction; retained policy governs supported PENDING replay. Terminal replay performs no resolution/update. Parent-before-refund locking, unique payment/purchase/refund associations and canonical comparisons prevent duplicate logical effects across instances. GET never resolves PENDING. V3 freezes terminal metadata; applied V1/V2 and other-service implementations are unchanged. No default outcomes are seeded.
+
+Only RESERVATION_EXPIRED is accepted; CD-2 remains deferred. Payment trusts the local authorized Checkout caller's inventory evidence and makes no Inventory lookup. Missing/unsupported/inconsistent pending policy produces sanitized500 without replacement or fabricated failure; storage unavailability produces503 with uncertain mutation outcome. See D-019 for exact grants, precedence decisions, tests, limitations and pending D acceptance. No E/F execution is authorized.

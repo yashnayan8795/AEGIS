@@ -1,6 +1,6 @@
 # Aegis roadmap
 
-Status: M1.3-A/B accepted for progression; M1.3-C Inventory lifecycle implemented, verified (311 reactor tests), pending user acceptance. Payment execution, Checkout orchestration and autonomous recovery remain unimplemented and unauthorized. See D-018 in DECISIONS.md for C evidence and limitations.
+Status: M1.3-A/B/C accepted for progression. D Payment synthetic charge/full-refund execution is implemented, verified (396 reactor tests), pending user acceptance. Checkout orchestration and autonomous recovery remain unimplemented. See D-019 in DECISIONS.md.
 
 ## Approved roadmap
 
@@ -85,11 +85,11 @@ Research success does not require positive predictive gains. It requires valid c
 
 Eventual M1.2 acceptance: four independently startable services, Inventory lookup against PostgreSQL, Notification creation and concurrent-safe replay, Checkout/Payment query behavior using test fixtures, successful service-level tests/migrations, and no cross-service database access. No production completed-purchase/payment seed data. Automated PostgreSQL tests use Testcontainers; manual prerequisites are documented, while complete Compose provisioning remains M1.4.
 
-Historical A authorization did not permit implementation. Subsequent B/C/D and then explicit E authorizations permit those checkpoints only; the user subsequently authorized the F audit and accepted M1.2 for M1.3-A design-only progression. Minimal M1.2 schemas exclude refund/recovery tables, reconciliation workers, and reservation state machines. At M1.2 all future M1.3 endpoints were contract-only reservations; C now implements the four Inventory reservation operations only.
+Historical A authorization did not permit implementation. Subsequent B/C/D and then explicit E authorizations permit those checkpoints only; the user subsequently authorized the F audit and accepted M1.2 for M1.3-A design-only progression. Minimal M1.2 schemas exclude refund/recovery tables, reconciliation workers, and reservation state machines. At M1.2 all future M1.3 endpoints were contract-only reservations; C implements the four Inventory reservation operations; D now adds Payment synthetic charge/full-refund operations.
 
 ## M1.3 subdivisions and authorization
 
-The [design proposal](M1_3_TRANSACTION_DESIGN.md) suggests A design; B reviewed contracts/prerequisites; C Inventory; D Payment/refunds; E Checkout durable progression; F recovery/dispatch; G correctness audit. These are subdivisions of existing M1.3, not additional milestones or authorization to implement them. A/B are accepted for progression; C alone is now authorized for Inventory lifecycle implementation. D and later need separate authorization. B completed finite Payment timestamps and dedicated specification validation; later execution/recovery still requires its own correctness evidence.
+The [design proposal](M1_3_TRANSACTION_DESIGN.md) suggests A design; B reviewed contracts/prerequisites; C Inventory; D Payment/refunds; E Checkout durable progression; F recovery/dispatch; G correctness audit. These are subdivisions of existing M1.3, not additional milestones or authorization to implement them. A/B are accepted for progression; C is accepted for progression after PR #4/baseline verification; D alone is now authorized for synthetic Payment execution. E and later need separate authorization. B completed finite Payment timestamps and dedicated specification validation; later execution/recovery still requires its own correctness evidence.
 
 ## M1.3-B actual implementation boundary
 
@@ -99,4 +99,10 @@ B stores identity, immutable payload/policy, snapshots, unresolved obligations a
 
 C adds the four accepted reservation handlers, immutable admission/outcome arbitration, conserved available/reserved/sold balances and local READ COMMITTED lifecycle transactions. PostgreSQL row locks serialize lifecycle decisions; fresh database time after both reservation and catalog waits governs expiry. GET returns persisted state and never cleans up. Commands lazily materialize expiry, committing reclamation before an expiry conflict is returned. No autonomous expiry scheduler exists; eventual idle-stock reclamation remains conditional on commands until F.
 
-V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. No M1.3-C acceptance is implied.
+V3 preserves V1/V2, initializes accounting from existing catalog balances and backfills retained negative identities. It deliberately refuses pre-existing V2 reservation snapshots because B did not allocate their stock: a reviewed accounting conversion is required, not fabricated history. See D-018 for exact files, tests and limits. This checkpoint does not implement Payment execution, Checkout submission/orchestration, remote coordination or recovery. C was subsequently accepted for progression by explicit D authorization after successful baseline verification; D acceptance remains pending.
+
+## M1.3-D Payment implementation boundary
+
+D extends the existing Payment foundations with charge PUT, full-refund PUT and refund GET. Normal AEGIS_SUCCESS_V1/NORMAL_SUCCESS admission plus resolution commits in one local READ COMMITTED transaction; retained policy governs supported PENDING replay. Terminal replay performs no resolution/update. Parent-before-refund locking, unique payment/purchase/refund associations and canonical comparisons prevent duplicate logical effects across instances. GET never resolves PENDING. V3 freezes terminal metadata; applied V1/V2 and other-service implementations are unchanged. No default outcomes are seeded.
+
+Only RESERVATION_EXPIRED is accepted; CD-2 remains deferred. Payment trusts the local authorized Checkout caller's inventory evidence and makes no Inventory lookup. Missing/unsupported/inconsistent pending policy produces sanitized500 without replacement or fabricated failure; storage unavailability produces503 with uncertain mutation outcome. See D-019 for exact grants, precedence decisions, tests, limitations and pending D acceptance. No E/F execution is authorized.
